@@ -1,0 +1,54 @@
+.wrap {
+    position: relative;
+    display: grid;
+    grid-auto-flow: column;
+    grid-auto-columns: 1fr;
+    padding: 4px;
+    border-radius: 14px;
+    background: var(--bg-pill);
+    border: 1px solid var(--border-subtle);
+    isolation: isolate;
+}
+
+.indicator {
+    position: absolute;
+    top: 4px;
+    left: 4px;
+    width: calc((100% - 8px) / var(--seg-count, 2));
+    height: calc(100% - 8px);
+    border-radius: 10px;
+    background: var(--bg-surface);
+    box-shadow: 0 2px 8px rgba(0, 0, 0, 0.08), 0 0 0 1px rgba(0, 0, 0, 0.03);
+    z-index: 0;
+}
+
+[data-theme="dark"] .indicator {
+    box-shadow: 0 2px 8px rgba(0, 0, 0, 0.4), 0 0 0 1px rgba(255, 255, 255, 0.08);
+}
+
+.btn {
+    position: relative;
+    z-index: 1;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 6px;
+    height: 40px;
+    padding: 0 14px;
+    border-radius: 10px;
+    font-size: 0.875rem;
+    font-weight: 700;
+    color: var(--text-muted);
+    white-space: nowrap;
+    transition: color var(--transition-base);
+}
+
+.btnActive {
+    color: var(--text-primary);
+}
+
+@media (prefers-reduced-motion: reduce) {
+    .indicator {
+        transition: none;
+    }
+}

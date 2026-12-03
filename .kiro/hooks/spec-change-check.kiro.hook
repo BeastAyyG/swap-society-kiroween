@@ -1,0 +1,8 @@
+{
+  "enabled": true,
+  "name": "Spec change check",
+  "description": "When a spec file changes, check requirements, design and tasks still match.",
+  "version": "1",
+  "when": { "type": "fileEdited", "patterns": [".kiro/specs/**/*.md"] },
+  "then": { "type": "askAgent", "prompt": "A SwapSociety spec file changed. Check requirements.md, design.md and tasks.md in that spec for contradictions. List mismatches in one short list. Do not edit code." }
+}

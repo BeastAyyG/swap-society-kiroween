@@ -1,0 +1,220 @@
+.panel {
+    margin-top: 12px;
+    padding: 14px;
+    border-radius: 12px;
+    background: var(--bg-page);
+    border: 1px solid var(--border-subtle);
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+}
+
+.compact {
+    padding: 10px 12px;
+    gap: 8px;
+}
+
+.emptyBox {
+    margin-top: 10px;
+    padding: 10px 12px;
+    border-radius: 10px;
+    background: var(--bg-page);
+    border: 1px dashed var(--border-subtle);
+    font-size: 0.78rem;
+    color: var(--text-muted);
+}
+
+.topHeader {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+}
+
+.badge {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    font-size: 0.7rem;
+    font-weight: 800;
+    letter-spacing: 0.05em;
+    text-transform: uppercase;
+    padding: 3px 8px;
+    border-radius: 6px;
+    background: rgba(22, 163, 74, 0.14);
+    color: #16a34a;
+}
+
+[data-theme="dark"] .badge {
+    background: rgba(205, 255, 93, 0.16);
+    color: #cdff5d;
+}
+
+.totalCount {
+    font-size: 0.75rem;
+    font-weight: 600;
+    color: var(--text-muted);
+}
+
+.bidSummary {
+    display: flex;
+    align-items: flex-start;
+    justify-content: space-between;
+    gap: 10px;
+    flex-wrap: wrap;
+}
+
+.amount {
+    font-size: 1.35rem;
+    font-weight: 900;
+    color: var(--text-primary);
+    font-variant-numeric: tabular-nums;
+    line-height: 1.1;
+}
+
+.bidderMeta {
+    font-size: 0.8rem;
+    color: var(--text-secondary);
+    margin-top: 2px;
+}
+
+.note {
+    font-size: 0.78rem;
+    color: var(--text-muted);
+    margin-top: 4px;
+    font-style: italic;
+}
+
+.soldTag {
+    font-size: 0.72rem;
+    font-weight: 800;
+    padding: 4px 10px;
+    border-radius: 100px;
+    background: rgba(22, 163, 74, 0.16);
+    color: #16a34a;
+}
+
+[data-theme="dark"] .soldTag {
+    color: #4ade80;
+}
+
+.contactRow {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 6px;
+}
+
+.waBtn,
+.contactBtn,
+.sellBtn {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    padding: 6px 10px;
+    border-radius: 8px;
+    font-size: 0.76rem;
+    font-weight: 700;
+    cursor: pointer;
+    text-decoration: none;
+    transition: all 0.15s ease;
+    border: 1px solid transparent;
+}
+
+.waBtn {
+    background: #25d366;
+    color: #ffffff;
+}
+
+.waBtn:hover {
+    background: #1fb857;
+}
+
+.contactBtn {
+    background: var(--bg-surface);
+    color: var(--text-primary);
+    border-color: var(--border-subtle);
+}
+
+.contactBtn:hover:not(:disabled) {
+    border-color: var(--border-input);
+    background: var(--bg-pill);
+}
+
+.emailText {
+    max-width: 170px;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.sellBtn {
+    background: #111111;
+    color: #ffffff;
+    margin-left: auto;
+}
+
+.sellBtn:hover:not(:disabled) {
+    background: #262626;
+}
+
+[data-theme="dark"] .sellBtn {
+    background: #cdff5d;
+    color: #111111;
+}
+
+[data-theme="dark"] .sellBtn:hover:not(:disabled) {
+    background: #dbff85;
+}
+
+.sellBtn:disabled,
+.contactBtn:disabled {
+    opacity: 0.6;
+    cursor: not-allowed;
+}
+
+.moreSection {
+    border-top: 1px solid var(--border-subtle);
+    padding-top: 8px;
+}
+
+.toggleMoreBtn {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    font-size: 0.75rem;
+    font-weight: 700;
+    color: var(--text-muted);
+    background: none;
+    border: none;
+    cursor: pointer;
+}
+
+.toggleMoreBtn:hover {
+    color: var(--text-primary);
+}
+
+.otherList {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    margin-top: 8px;
+}
+
+.otherItem {
+    padding: 8px 10px;
+    border-radius: 8px;
+    background: var(--bg-surface);
+    border: 1px solid var(--border-subtle);
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+}
+
+.otherTop {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    font-size: 0.8rem;
+    color: var(--text-secondary);
+}

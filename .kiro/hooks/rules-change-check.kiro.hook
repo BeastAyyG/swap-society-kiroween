@@ -1,0 +1,8 @@
+{
+  "enabled": true,
+  "name": "Rules change check",
+  "description": "When Firestore rules change, check the .edu.in gate and sale-link invariants still hold.",
+  "version": "1",
+  "when": { "type": "fileEdited", "patterns": ["firestore.rules", "storage.rules"] },
+  "then": { "type": "askAgent", "prompt": "Firestore or storage rules changed. Verify: only verified .edu.in tokens can write, hostel scoping holds, and a sale link can complete a sale exactly once before expiry. List any invariant that no longer holds. Do not edit rules." }
+}

@@ -1,0 +1,114 @@
+.tabBar {
+    display: none;
+    position: fixed;
+    bottom: 0;
+    left: 0;
+    right: 0;
+    height: var(--mobile-tab-height);
+    background: rgba(255, 255, 255, 0.97);
+    backdrop-filter: blur(20px) saturate(180%);
+    -webkit-backdrop-filter: blur(20px) saturate(180%);
+    border-top: 1px solid var(--border-subtle);
+    z-index: 999;
+    justify-content: space-around;
+    align-items: center;
+    padding: 0 var(--space-xs);
+    padding-bottom: env(safe-area-inset-bottom, 0);
+    box-shadow: 0 -4px 20px rgba(0, 0, 0, 0.05);
+}
+
+:global([data-theme="dark"]) .tabBar {
+    background: rgba(14, 14, 18, 0.97);
+    border-top: 1px solid rgba(255, 255, 255, 0.12);
+    box-shadow: 0 -4px 20px rgba(0, 0, 0, 0.35);
+}
+
+.tab {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    gap: 3px;
+    padding: 6px 4px;
+    color: var(--text-muted);
+    transition: color 0.15s ease, transform 0.15s ease;
+    text-decoration: none;
+    position: relative;
+    flex: 1 1 0;
+    min-width: 0;
+    -webkit-tap-highlight-color: transparent;
+}
+
+.tab:active {
+    transform: scale(0.92);
+}
+
+.tab.active {
+    color: var(--text-primary);
+}
+
+:global([data-theme="dark"]) .tab.active {
+    color: var(--neon-green);
+}
+
+.iconWrap {
+    position: relative;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    width: 28px;
+    height: 24px;
+}
+
+.activeIndicator {
+    position: absolute;
+    bottom: -4px;
+    left: 50%;
+    transform: translateX(-50%);
+    width: 4px;
+    height: 4px;
+    border-radius: 50%;
+    background: #111111;
+}
+
+:global([data-theme="dark"]) .activeIndicator {
+    background: var(--neon-green);
+}
+
+.label {
+    font-size: 0.65rem;
+    font-weight: 700;
+    letter-spacing: 0.02em;
+    font-family: var(--font-body);
+}
+
+.sellIcon {
+    width: 44px;
+    height: 44px;
+    min-width: 44px;
+    min-height: 44px;
+    max-width: 44px;
+    max-height: 44px;
+    aspect-ratio: 1 / 1;
+    flex-shrink: 0;
+    border-radius: 50%;
+    background: var(--neon-green);
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    color: #111111;
+    margin-top: -14px;
+    box-shadow: 0 4px 16px rgba(205, 255, 93, 0.4);
+    border: 3px solid var(--bg-surface);
+    transition: transform 0.2s ease;
+}
+
+.tab:active .sellIcon {
+    transform: scale(0.92);
+}
+
+@media (max-width: 768px) {
+    .tabBar {
+        display: flex;
+    }
+}

@@ -1,0 +1,1090 @@
+rules_version = '2';
+
+// ════════════════════════════════════════════════════════════════════════════
+//  Swap-Society — Firestore rules (SPARK-ONLY, rules-first design)
+//  No Blaze, no card, no Cloud Functions. All security lives in these rules
+//  plus client Firestore transactions.
+//
+//  THE EDU.IN GATE IS TOKEN-BASED. Firebase Auth puts the user's email and a
+//  verified flag into the ID token, and these rules read that token directly:
+//  only .edu.in addresses with a verified mailbox may read or write.
+//  There is NO `eduIn` custom claim anywhere in this file — nothing mints it,
+//  nothing checks it. An attacker who registers someone else's .edu.in
+//  email has email_verified == false, so the rules deny them everything
+//  (the F3 squatting hole, closed without a blocking function).
+//
+//  BIDDING AND SALES are client Firestore transactions, validated here:
+//  - A bid is a new /bids doc plus a listing update, in one transaction.
+//    The bid rule validates the amount, window, and identity against the
+//    listing; the listing rule validates the bid bookkeeping.
+//  - A sale is an offer/bid update plus a listing update, in one transaction.
+//    The listing rule reads the source offer/bid doc (it pre-exists, so
+//    get() sees it) and requires soldTo/soldPrice to match it exactly.
+//  - Ratings are DERIVED at read time from the /reviews docs. There is no
+//    stored aggregate and no trigger. Public profiles are user-written,
+//    restricted to name/avatar/university.
+//  - A one-time SALE LINK (/saleLinks) lets a seller close a sale with a
+//    specific buyer: the seller generates a single-use link, the buyer
+//    opens it (from WhatsApp), and the SELLER taps Confirm on
+//    /confirm/[token]. The confirm transaction marks the link sold and
+//    records the sale on the listing (saleLinkId provenance, stock down by
+//    one). The link expires 2h after creation; the page never deducts on
+//    load — only the Confirm button runs the sale.
+//
+//  Deploy: firebase deploy --only firestore:rules,firestore:indexes
+//          firebase deploy --only storage
+//  Do NOT deploy functions (Spark rejects it). See docs/SPARK-ONLY-DESIGN.md.
+// ════════════════════════════════════════════════════════════════════════════
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // ── Shared helpers ────────────────────────────────────────────────────
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    // The edu.in gate. The email and the verified flag come from Firebase Auth
+    // in the ID token. The client cannot forge them. Google sign-in verifies
+    // the email; email/password requires clicking the verification link
+    // before email_verified becomes true. Anonymous auth has no email.
+    function isEduIn() {
+      return isSignedIn()
+        && request.auth.token.email is string
+        && request.auth.token.email.matches('.*@[^@]+\\.edu\\.in$')
+        && request.auth.token.email_verified == true;
+    }
+
+    // Fix 7: a listing photo must come from one of the four Cloudinary
+    // accounts, or be a compressed data-URL fallback (jpeg/png/webp,
+    // capped at 300000 chars, the same cap as an offer's listingImage).
+    // Any other URL (tracking pixel, arbitrary host) is rejected, so a
+    // listing can no longer render attacker-chosen imagery to viewers.
+    function isAllowedImageUrl(url) {
+      return url is string
+        && (
+             url.matches('https://res\\.cloudinary\\.com/(pkezloez|quebqzhz|xnlmuwx5|mvwqsaq7)/image/upload/.*')
+             || (
+                  url.size() <= 300000
+                  && url.matches('data:image/(jpeg|png|webp);base64,.*')
+                )
+           );
+    }
+
+    function validImages(images) {
+      return images is list
+        && images.size() == 1
+        && images.size() <= 1
+        && isAllowedImageUrl(images[0]);
+    }
+
+    // Official campus hostels from HOSTEL_SUGGESTIONS (src/lib/utils.ts).
+    // Any verified student can select and switch between these hostels
+    // on their /users profile.
+    function isCampusHostel(hostel) {
+      return hostel is string && hostel in [
+        'Ganga A',
+        'Bhramaputra (Ganga B)',
+        'Saraswati (NH)',
+        'Vedavati',
+        'Tista',
+        'Yamuna',
+        'Krishna',
+        'Kavari',
+        'Godavari'
+      ];
+    }
+
+    // Fix 4: the four live test-run hostels for listing creation. The
+    // client gate in src/lib/cloudinary.ts is UI-only, so the rules enforce
+    // the listing allowlist here.
+    function isLiveHostel(hostel) {
+      return hostel is string && hostel in ['Vedavati', 'Ganga A', 'Saraswati (NH)', 'Bhramaputra (Ganga B)'];
+    }
+
+    // Fix 3: server-side bidding flag. BIDDING_ENABLED in src/lib/utils.ts
+    // only hides UI buttons, so the rules enforce bidding here instead:
+    // bids and auction listings are accepted only while the /config/bidding
+    // doc exists with enabled == true. No client may write that doc (see
+    // the /config match below); it is seeded by an admin in the Firebase
+    // console. While it is absent or false, bidding is off everywhere,
+    // which matches the current UI flag (false).
+    function biddingEnabled() {
+      return exists(/databases/$(database)/documents/config/bidding)
+        && get(/databases/$(database)/documents/config/bidding).data.get('enabled', false) == true;
+    }
+
+    // ── Feature config (server-side flags, e.g. bidding) ────────────────
+    // Readable by verified campus users so the client can check the flag.
+    // Writable by nobody over the API: an admin seeds it in the console.
+    match /config/{configId} {
+      allow read: if isEduIn();
+      allow create, update, delete: if false;
+    }
+
+    // ── Users (PRIVATE document: email, phone, wishlist, etc.) ─────────────
+    // Owner only. Display data lives in `publicProfiles`.
+    // F8: reputation fields (rating, totalReviews, isVerified) are frozen at
+    // their neutral values. They are not used for display (ratings are
+    // derived at read from /reviews); the client can neither forge nor
+    // change them.
+    match /users/{userId} {
+      // CREATE requires isEduIn (fix 17): only a verified campus user may
+      // create their profile doc. The app creates it after verification
+      // (AuthProvider, on a verified sign-in when it is missing), so an
+      // unverified signup simply has no profile doc until they verify.
+      // A profile hostel, when present and non-empty, must be one of the
+      // official campus hostels (HOSTEL_SUGGESTIONS). An empty hostel is
+      // allowed (the profile is created at signup before the hostel is set).
+      function validHostel() {
+        let h = request.resource.data.get('hostel', '');
+        return h == '' || isCampusHostel(h);
+      }
+
+      // Fix 17: schema lock for /users. Only the fields the app writes
+      // may appear; the stored email must be an .edu.in address
+      // (the isEduIn() gate already binds the CALLER to a verified campus
+      // mailbox; strict equality with the token email was tried first
+      // and denied every real signup flow, because the profile is
+      // written from the app's stored email, not the token string.
+      // Residual: a verified campus user could store another campus address.)
+      // A phone, when present, must be a valid Indian mobile.
+      function validUserFields() {
+        let d = request.resource.data;
+        return d.keys().hasOnly([
+                 'name', 'email', 'avatar', 'university', 'hostel',
+                 'roomNumber', 'phone', 'bio', 'isVerified', 'rating',
+                 'totalReviews', 'listings', 'wishlist', 'createdAt',
+                 'department', 'year'
+               ])
+          && (!('email' in d) || (d.email is string && d.email.matches('.*@[^@]+\\.edu\\.in$')))
+          && (!('phone' in d) || d.phone == ''
+              || (d.phone is string && d.phone.matches('^[6-9][0-9]{9}$')))
+          && (!('name' in d) || (d.name is string && d.name.size() > 0 && d.name.size() <= 120));
+      }
+
+      allow read:   if isEduIn() && request.auth.uid == userId;
+      // Fix 17: creating a /users doc now requires the verified edu.in gate
+      // (isEduIn), not just any signed-in user. A profile is created at
+      // signup before the mailbox is verified, so the app creates it
+      // after verification instead (AuthProvider creates the profile on
+      // a verified sign-in when it is missing).
+      allow create: if isEduIn() && request.auth.uid == userId
+        && validHostel()
+        && validUserFields()
+        && request.resource.data.get('rating', 0) == 0
+        && request.resource.data.get('totalReviews', 0) == 0
+        && request.resource.data.get('isVerified', false) == false;
+      allow update: if isEduIn() && request.auth.uid == userId
+        && resource != null
+        && validHostel()
+        && validUserFields()
+        && request.resource.data.get('rating', 0) == resource.data.get('rating', 0)
+        && request.resource.data.get('totalReviews', 0) == resource.data.get('totalReviews', 0)
+        && request.resource.data.get('isVerified', false) == resource.data.get('isVerified', false);
+      allow delete: if false;
+    }
+
+    // ── Public profile projection (safe-to-share display fields only) ─────
+    // User-written (no trigger). Only the owner may write it, and only the
+    // name, avatar, and university fields. No rating, no reputation, no PII.
+    match /publicProfiles/{userId} {
+      allow read: if isEduIn();
+      allow create, update: if isEduIn()
+        && request.auth.uid == userId
+        && request.resource.data.keys().hasOnly(['name', 'avatar', 'university'])
+        && request.resource.data.get('name', '') is string
+        && request.resource.data.get('name', '').size() > 0
+        && request.resource.data.get('name', '').size() <= 120
+        && request.resource.data.get('avatar', '') is string
+        && request.resource.data.get('avatar', '').size() <= 300000
+        && request.resource.data.get('university', '') is string
+        && request.resource.data.get('university', '').size() <= 120;
+      allow delete: if false;
+    }
+
+    // ── Listings ──────────────────────────────────────────────────────────
+    // F4/D1: auction/sale bookkeeping (currentBid, currentBidder*, bidCount,
+    // soldTo*, soldPrice) must be neutral on CREATE — otherwise a seller
+    // could mint a listing that is born "sold", or carry a fake bid floor.
+    // On UPDATE the bookkeeping may only change through a validated bid or
+    // sale (see bidUpdate / saleUpdate below); ordinary edits freeze it.
+    // F5/D5: 'paused' is a legal listing status, and status follows a
+    // transition table — a client can never set sold/rented directly, and can
+    // never resurrect one. Sales set sold/rented only via saleUpdate.
+    match /listings/{listingId} {
+      allow read: if isEduIn();
+
+      // D1: no client-supplied sale/bid bookkeeping at creation time.
+      // The auction WINDOW is legitimate at create (the seller schedules it),
+      // but the times must be Firestore Timestamps so the bid rules can
+      // compare them against request.time.
+      function neutralBookkeeping() {
+        let d = request.resource.data;
+        return d.get('currentBid', 0) == 0
+          && d.get('currentBidderId', '') == ''
+          && d.get('currentBidderName', '') == ''
+          && d.get('bidCount', 0) == 0
+          && d.get('soldToId', '') == ''
+          && d.get('soldToName', '') == ''
+          && d.get('soldPrice', 0) == 0
+          && d.get('saleOfferId', '') == ''
+          && d.get('saleBidId', '') == ''
+          && d.get('saleLinkId', '') == ''
+          // Fix 1 (sale replay): no sale source may be pre-consumed.
+          && d.get('consumedSaleIds', []) == []
+          // Fix 11: popularity and reputation cannot be forged at create.
+          // likes is 0, views is 0 or 1 (the creator's own first view),
+          // sellerRating is 0 (ratings are derived at read from /reviews).
+          && d.get('likes', 0) == 0
+          && d.get('views', 0) in [0, 1]
+          && d.get('sellerRating', 0) == 0;
+      }
+
+      // D5: clients may only move a listing between non-terminal states.
+      // sold is written through saleUpdate or manualStockDecrement;
+      // rented only via saleUpdate.
+      function allowedStatusTransition() {
+        let from = resource.data.status;
+        let to = request.resource.data.status;
+        return to == from
+          || (from == 'active' && to in ['paused', 'deleted'])
+          || (from == 'paused' && to in ['active', 'deleted'])
+          || (from in ['sold', 'rented'] && to == 'deleted');
+      }
+
+      // Fields that no client update may ever change.
+      function listingImmutable() {
+        return !request.resource.data.diff(resource.data).affectedKeys().hasAny([
+          'sellerId', 'createdAt', 'sellerRating',
+          'auctionStartTime', 'auctionEndTime'
+        ]);
+      }
+
+      // Case A — ordinary seller edit: all bookkeeping frozen.
+      function ordinaryEdit() {
+        let d = request.resource.data;
+        let o = resource.data;
+        return o.sellerId == request.auth.uid
+          && !d.diff(o).affectedKeys().hasAny([
+               'currentBid', 'currentBidderId', 'currentBidderName', 'bidCount',
+               'soldToId', 'soldToName', 'soldPrice',
+               'quantity', 'available', 'buyers',
+               'saleOfferId', 'saleBidId', 'saleLinkId',
+               'consumedSaleIds',
+               // Fix 11: likes/views cannot be forged by edits, isAuction
+               // cannot be flipped mid-auction, sellerRating is read-only.
+               'likes', 'views', 'isAuction', 'sellerRating'
+             ])
+          && allowedStatusTransition()
+          && d.title is string
+          && d.title.size() <= 120
+          && d.get('description', '') is string
+          && d.get('description', '').size() <= 4000
+          // Fix 7: a changed photo must be an allowed URL; an unchanged
+          // photo (e.g. an older Unsplash default) may stay.
+          && (d.get('images', []) == o.get('images', []) || validImages(d.get('images', [])))
+          && (
+               o.get('bidCount', 0) == 0
+               || !d.diff(o).affectedKeys().hasAny(['price', 'startingBid'])
+             )
+          && (
+               !d.diff(o).affectedKeys().hasAny(['price'])
+               || (d.price is number && d.price >= 0 && d.price < 100000)
+             )
+          && (
+               !d.diff(o).affectedKeys().hasAny(['approxPrice'])
+               || d.get('approxPrice', null) == null
+               || (d.approxPrice is number && d.approxPrice >= 0 && d.approxPrice < 100000)
+             );
+      }
+
+      // Case B — a bid lands: only the bid bookkeeping changes. The bidder
+      // is the caller (never the seller), the bid must beat the current
+      // highest (and the starting bid), the count goes up by exactly one.
+      // NOTE (residual): the rules cannot verify that a matching /bids doc
+      // was created in the same transaction — get() reads pre-transaction
+      // state, so a bid doc created alongside this update is invisible to
+      // it. A verified user could therefore set a fake high bid on a listing
+      // without a bid doc (a chilling/griefing attack, attributable to their
+      // uid). The bid-doc creation rule validates real bids against the
+      // listing, and the seller can see the bidder. Closing this fully needs
+      // a server (Cloud Functions / Blaze). Narrowed by fix 3 and the known
+      // residual fix: bidUpdate now requires a live auction (isAuction,
+      // status active, inside the auction window, above the starting bid)
+      // and the server-side bidding flag, so non-auction, paused and sold
+      // listings can no longer be griefed this way.
+      function bidUpdate() {
+        let d = request.resource.data;
+        let o = resource.data;
+        let bidderName = d.get('currentBidderName', '');
+        return o.sellerId != request.auth.uid
+          && biddingEnabled()
+          && o.get('isAuction', false) == true
+          && o.status == 'active'
+          && o.get('auctionStartTime', null) is timestamp
+          && o.get('auctionEndTime', null) is timestamp
+          && request.time >= o.get('auctionStartTime', null)
+          && request.time <= o.get('auctionEndTime', null)
+          && d.get('currentBid', 0) > o.get('startingBid', 0)
+          && d.diff(o).affectedKeys().hasOnly([
+               'currentBid', 'currentBidderId', 'currentBidderName',
+               'bidCount', 'updatedAt'
+             ])
+          && d.get('currentBid', 0) > o.get('currentBid', 0)
+          && d.get('bidCount', 0) == o.get('bidCount', 0) + 1
+          && d.get('currentBidderId', '') == request.auth.uid
+          && bidderName is string
+          && bidderName.size() > 0
+          && bidderName.size() <= 120;
+      }
+
+      // Case C — a sale lands: one `get()` per branch via single `let` helper
+      // so Firestore Rules AST compilation stays well under the 1000-expression cap.
+      function validOfferSale() {
+        let d = request.resource.data;
+        let offer = get(/databases/$(database)/documents/offers/$(d.saleOfferId)).data;
+        return offer.listingId == listingId
+          && offer.sellerId == resource.data.sellerId
+          && offer.buyerId == d.get('soldToId', '')
+          && offer.get('buyerName', '') == d.get('soldToName', '')
+          && offer.offerPrice == d.get('soldPrice', 0)
+          && offer.status == 'pending'
+          && (
+               (d.status == 'rented' && offer.get('isRental', false) == true)
+               || (d.status == 'sold' && offer.get('isRental', false) == false)
+               || d.status == 'active'
+             );
+      }
+
+      function validBidSale() {
+        let d = request.resource.data;
+        let bid = get(/databases/$(database)/documents/bids/$(d.saleBidId)).data;
+        return bid.listingId == listingId
+          && bid.get('sellerId', '') == resource.data.sellerId
+          && bid.bidderId == d.get('soldToId', '')
+          && bid.get('bidderName', '') == d.get('soldToName', '')
+          && bid.amount == d.get('soldPrice', 0)
+          && (d.status == 'sold' || d.status == 'active');
+      }
+
+      function validLinkSale() {
+        let d = request.resource.data;
+        let o = resource.data;
+        let link = get(/databases/$(database)/documents/saleLinks/$(d.saleLinkId)).data;
+        let lType = o.get('listingType', '');
+        return link.listingId == listingId
+          && link.sellerId == o.sellerId
+          && link.buyerId == d.get('soldToId', '')
+          && link.get('buyerName', '') == d.get('soldToName', '')
+          // get() reads pre-transaction state, so the link is still
+          // pending when this rule runs; the link's own update rule
+          // flips it to sold in the same transaction.
+          && link.status == 'pending'
+          && link.get('expiresAt', null) is timestamp
+          && link.get('expiresAt', null) > request.time
+          // The amount is frozen on the link. Legacy links without an
+          // amount retain the pre-existing current-price behaviour.
+          && d.get('soldPrice', 0) == link.get('amount', o.get('price', 0))
+          && (
+               (d.status == 'rented' && lType == 'rent')
+               || (d.status == 'sold' && lType == 'sale')
+               || (d.status in ['sold', 'rented'] && lType == 'both')
+               || d.status == 'active'
+             );
+      }
+
+      function saleUpdate() {
+        let d = request.resource.data;
+        let o = resource.data;
+        let newAvail = d.get('available', 0);
+        let newBuyers = d.get('buyers', []);
+        let oldBuyers = o.get('buyers', []);
+        // Fix 1 (sale replay): the sale source id used by this write.
+        // Exactly one of the three provenance ids is set (enforced below).
+        let usedSaleId = d.get('saleOfferId', '') != ''
+          ? d.get('saleOfferId', '')
+          : (d.get('saleBidId', '') != '' ? d.get('saleBidId', '') : d.get('saleLinkId', ''));
+        let oldConsumed = o.get('consumedSaleIds', []);
+        let newConsumed = d.get('consumedSaleIds', []);
+        return o.sellerId == request.auth.uid
+          && o.status == 'active'
+          && d.diff(o).affectedKeys().hasOnly([
+               'status', 'soldToId', 'soldToName', 'soldPrice',
+               'available', 'buyers',
+               'saleOfferId', 'saleBidId', 'saleLinkId', 'consumedSaleIds', 'updatedAt'
+             ])
+          // Fix 1: the used source must not have been consumed before, and
+          // the new array must be exactly the old array plus that one id,
+          // so one offer/bid/link can never sell a second unit.
+          && !(usedSaleId in oldConsumed)
+          && usedSaleId in newConsumed
+          && newConsumed.size() == oldConsumed.size() + 1
+          && oldConsumed.toSet().difference(newConsumed.toSet()).size() == 0
+          && o.get('available', 0) >= 1
+          // Stock drops by exactly one unit; the buyer is appended once.
+          && newAvail == o.get('available', 0) - 1
+          && newBuyers.size() == oldBuyers.size() + 1
+          && oldBuyers.toSet().difference(newBuyers.toSet()).size() == 0
+          && d.get('soldToId', '') in newBuyers
+          // The listing stays active while stock remains, and closes only
+          // when the last unit sells.
+          && (
+               (newAvail > 0 && d.status == 'active')
+               || (newAvail == 0 && d.status in ['sold', 'rented'])
+             )
+          && (
+               (
+                 'saleOfferId' in d && d.saleOfferId is string && d.saleOfferId != ''
+                 && d.get('saleBidId', '') == '' && d.get('saleLinkId', '') == ''
+                 && exists(/databases/$(database)/documents/offers/$(d.saleOfferId))
+                 && validOfferSale()
+               )
+               || (
+                 'saleBidId' in d && d.saleBidId is string && d.saleBidId != ''
+                 && d.get('saleOfferId', '') == '' && d.get('saleLinkId', '') == ''
+                 && exists(/databases/$(database)/documents/bids/$(d.saleBidId))
+                 && validBidSale()
+               )
+               || (
+                 'saleLinkId' in d && d.saleLinkId is string && d.saleLinkId != ''
+                 && d.get('saleOfferId', '') == '' && d.get('saleBidId', '') == ''
+                 && exists(/databases/$(database)/documents/saleLinks/$(d.saleLinkId))
+                 && validLinkSale()
+               )
+             );
+      }
+
+      // Case D — manual stock decrement: the seller sold a unit
+      // outside the site (e.g. in a WhatsApp marketplace group) and
+      // reduces the on-site stock by one. Only the owner, only
+      // `available` / `status` / `updatedAt` change, stock drops by
+      // exactly one, and the listing closes only at zero. No sale
+      // provenance is needed — the seller is the one recording it.
+      function manualStockDecrement() {
+        let d = request.resource.data;
+        let o = resource.data;
+        let newAvail = d.get('available', 0);
+        return o.sellerId == request.auth.uid
+          && d.diff(o).affectedKeys().hasOnly(['available', 'status', 'updatedAt'])
+          && o.get('available', 0) >= 1
+          && newAvail == o.get('available', 0) - 1
+          && (
+               (newAvail > 0 && d.status == 'active')
+               || (newAvail == 0 && d.status == 'sold')
+             );
+      }
+
+      // Fix 4/9: the seller's profile, read via a single get(). A
+      // missing profile (or an unset field on it) falls back to the
+      // allowlist alone. The ternary guards the get() so a missing doc
+      // yields null instead of a null-data error, and each match helper
+      // binds the profile once, so a listing create costs one get()
+      // instead of up to seven.
+      function sellerProfileData() {
+        return exists(/databases/$(database)/documents/users/$(request.auth.uid))
+          ? get(/databases/$(database)/documents/users/$(request.auth.uid)).data
+          : null;
+      }
+
+      function sellerHostelMatches() {
+        let p = sellerProfileData();
+        let h = request.resource.data.get('hostel', '');
+        return p == null
+          || p.get('hostel', '') == ''
+          || p.get('hostel', '') == h;
+      }
+
+      // Fix 9: the listing phone must be the seller's own profile phone
+      // (a valid Indian mobile), and the listing name must be the
+      // profile name, so a listing cannot carry someone else's number
+      // or an impersonating display name.
+      function sellerPhoneMatches() {
+        let p = sellerProfileData();
+        return p == null
+          || p.get('phone', '') == ''
+          || (
+               request.resource.data.get('sellerPhone', '') is string
+               && request.resource.data.get('sellerPhone', '') == p.get('phone', '')
+               && request.resource.data.get('sellerPhone', '').matches('^[6-9][0-9]{9}$')
+             );
+      }
+
+      function sellerNameMatches() {
+        let p = sellerProfileData();
+        return p == null
+          || p.get('name', '') == ''
+          || request.resource.data.get('sellerName', '') == p.get('name', '');
+      }
+
+      allow create: if isEduIn()
+        && request.resource.data.sellerId == request.auth.uid
+        // Fix 4: the listing hostel must be one of the three live hostels
+        // and must match the seller's registered profile hostel.
+        && isLiveHostel(request.resource.data.get('hostel', ''))
+        && sellerHostelMatches()
+        && sellerPhoneMatches()
+        && sellerNameMatches()
+        && request.resource.data.title is string
+        && request.resource.data.title.size() > 0
+        && request.resource.data.title.size() <= 120
+        // D7: length caps (messages were the only capped collection before).
+        && request.resource.data.get('description', '') is string
+        && request.resource.data.get('description', '').size() <= 4000
+        // Fix 7: the photo must be a Cloudinary URL or a capped data URL.
+        && validImages(request.resource.data.get('images', []))
+        && request.resource.data.price is number
+        && request.resource.data.price >= 0
+        && request.resource.data.price < 100000
+        && (
+             !('approxPrice' in request.resource.data)
+             || request.resource.data.approxPrice == null
+             || (request.resource.data.approxPrice is number
+                 && request.resource.data.approxPrice >= 0
+                 && request.resource.data.approxPrice < 100000)
+           )
+        // Fix 14: the starting bid is bounded the same way as a bid.
+        && request.resource.data.get('startingBid', 0) is number
+        && request.resource.data.get('startingBid', 0) >= 0
+        && request.resource.data.get('startingBid', 0) < 100000
+        // D5: a listing is always born active.
+        && request.resource.data.status == 'active'
+        // D1: bookkeeping cannot be pre-seeded.
+        && neutralBookkeeping()
+        // INVENTORY: quantity is a bounded integer; available starts == quantity.
+        && request.resource.data.get('quantity', 1) is int
+        && request.resource.data.get('quantity', 1) >= 1
+        && request.resource.data.get('quantity', 1) < 100
+        // Fix 1 interim cap: an auction listing carries exactly 1 unit,
+        // so a replayed bid can never sell a second unit of it.
+        && (request.resource.data.get('isAuction', false) != true
+            || request.resource.data.get('quantity', 1) == 1)
+        && request.resource.data.get('available', request.resource.data.get('quantity', 1))
+             == request.resource.data.get('quantity', 1)
+        // `buyers` is server-maintained only.
+        && request.resource.data.get('buyers', []).size() == 0
+        // Black market items can only be sold, not rented.
+        && (
+             request.resource.data.get('itemType', 'non-perishable') != 'perishable'
+             || request.resource.data.get('listingType', 'sale') == 'sale'
+           )
+        // Fix 3: an auction listing can only be minted while bidding is
+        // enabled server-side (a direct write must not bypass the UI flag).
+        && (
+             request.resource.data.get('isAuction', false) != true
+             || biddingEnabled()
+           )
+        // Auctions carry their window as Timestamps so the bid rules can
+        // compare it against request.time.
+        && (
+             request.resource.data.get('isAuction', false) != true
+             || (
+                  request.resource.data.get('auctionStartTime', null) is timestamp
+                  && request.resource.data.get('auctionEndTime', null) is timestamp
+                  && request.resource.data.get('auctionEndTime', null) > request.resource.data.get('auctionStartTime', null)
+                )
+           );
+
+      allow update: if isEduIn()
+        && resource != null
+        && listingImmutable()
+        && (ordinaryEdit() || bidUpdate() || saleUpdate() || manualStockDecrement());
+
+      allow delete: if false; // soft deletes only
+    }
+
+    // ── Offers ────────────────────────────────────────────────────────────
+    // Previously any authenticated user could read/mutate anyone's offer.
+    // Now participant-only + transition checks.
+    // F1: an offer is bound to its listing at CREATE time (the real seller of
+    // that listing must match, and the listing must be active), and the
+    // listing binding + display snapshot are frozen on UPDATE, so a pending
+    // offer can never be retargeted to a different listing.
+    match /offers/{offerId} {
+      function isOfferParticipant() {
+        return isEduIn()
+          && (request.auth.uid == resource.data.buyerId
+              || request.auth.uid == resource.data.sellerId);
+      }
+
+      function offerListing() {
+        return get(/databases/$(database)/documents/listings/$(request.resource.data.listingId)).data;
+      }
+
+      allow read: if isOfferParticipant();
+
+      allow create: if isEduIn()
+        && request.resource.data.buyerId == request.auth.uid
+        && request.resource.data.listingId is string
+        && request.resource.data.sellerId is string
+        && request.resource.data.sellerId != request.auth.uid
+        // Bind to the REAL listing: the claimed seller must be the listing's
+        // actual owner and the listing must still be accepting offers.
+        && offerListing().sellerId == request.resource.data.sellerId
+        && offerListing().status == 'active'
+        // Fix 4: same-hostel trade. Enforced when the buyer profile and
+        // the listing both carry a hostel; a missing profile or listing
+        // hostel falls back to no check.
+        && (
+             !exists(/databases/$(database)/documents/users/$(request.resource.data.buyerId))
+             || offerListing().get('hostel', '') == ''
+             || get(/databases/$(database)/documents/users/$(request.resource.data.buyerId)).data.get('hostel', '') == ''
+             || get(/databases/$(database)/documents/users/$(request.resource.data.buyerId)).data.get('hostel', '') == offerListing().get('hostel', '')
+           )
+        && request.resource.data.offerPrice is number
+        && request.resource.data.offerPrice > 0
+        // D7: caps on the free-text snapshot carried with an offer.
+        && request.resource.data.get('message', '') is string
+        && request.resource.data.get('message', '').size() <= 2000
+        && request.resource.data.get('listingTitle', '') is string
+        && request.resource.data.get('listingTitle', '').size() <= 120
+        && request.resource.data.get('listingImage', '') is string
+        && request.resource.data.get('listingImage', '').size() <= 300000
+        && request.resource.data.status == 'pending';
+
+      allow update: if resource != null && isOfferParticipant()
+        // Immutable identity + price fields.
+        && request.resource.data.buyerId == resource.data.buyerId
+        && request.resource.data.sellerId == resource.data.sellerId
+        && request.resource.data.offerPrice == resource.data.offerPrice
+        // F1: the listing binding and display snapshot are frozen too.
+        && request.resource.data.listingId == resource.data.listingId
+        && request.resource.data.get('listingTitle', '') == resource.data.get('listingTitle', '')
+        && request.resource.data.get('listingImage', '') == resource.data.get('listingImage', '')
+        && request.resource.data.get('message', '') == resource.data.get('message', '')
+        && request.resource.data.get('isRental', false) == resource.data.get('isRental', false)
+        && request.resource.data.get('rentalStartDate', '') == resource.data.get('rentalStartDate', '')
+        && request.resource.data.get('rentalEndDate', '') == resource.data.get('rentalEndDate', '')
+        && request.resource.data.get('rentalDays', 0) == resource.data.get('rentalDays', 0)
+        // Only legal transitions — terminal states are final. (The old
+        // same-status no-op branch let a buyer "re-decline" a declined offer
+        // and rewrite timestamps; removed.)
+        && (
+             (request.auth.uid == resource.data.sellerId
+                && resource.data.status == 'pending'
+                && request.resource.data.status in ['accepted', 'declined'])
+          || (request.auth.uid == resource.data.buyerId
+                && resource.data.status == 'pending'
+                && request.resource.data.status == 'withdrawn')
+        );
+
+      allow delete: if false;
+    }
+
+    // ── Reviews ───────────────────────────────────────────────────────────
+    // Previously allowed fake/self reviews. Now reviewer must be the caller,
+    // target must be different, rating bounded 1–5, and reviews are immutable.
+    // D3: a review must be backed by a COMPLETED TRANSACTION on a real listing
+    // (the target is the seller, the caller is the buyer who was sold to), and
+    // the document id is derived from (reviewer, target, listing). Together this
+    // means one review per sale: a second write is an update (denied), and an
+    // attacker cannot manufacture sales of someone else's listing to farm
+    // reviews. createdAt must be the server's request time (no backdating).
+    match /reviews/{reviewId} {
+      function reviewListing() {
+        return get(/databases/$(database)/documents/listings/$(request.resource.data.listingId)).data;
+      }
+
+      allow read: if isEduIn();
+
+      allow create: if isEduIn()
+        && request.resource.data.reviewerId == request.auth.uid
+        && request.resource.data.targetUserId is string
+        && request.resource.data.targetUserId != request.auth.uid
+        && request.resource.data.listingId is string
+        && request.resource.data.listingId.size() > 0
+        // The sale actually happened, between exactly these two people.
+        && exists(/databases/$(database)/documents/listings/$(request.resource.data.listingId))
+        && reviewListing().sellerId == request.resource.data.targetUserId
+        // INVENTORY: a listing may sell many units, so authorisation is "this
+        // buyer appears in `buyers`" (or is the recorded last buyer).
+        && (
+             reviewListing().get('soldToId', '') == request.auth.uid
+             || request.auth.uid in reviewListing().get('buyers', [])
+           )
+        // One review per (reviewer, target, listing).
+        && reviewId == request.resource.data.reviewerId + '_'
+                    + request.resource.data.targetUserId + '_'
+                    + request.resource.data.listingId
+        && request.resource.data.rating is number
+        && request.resource.data.rating >= 1
+        && request.resource.data.rating <= 5
+        && request.resource.data.get('comment', '') is string
+        && request.resource.data.get('comment', '').size() <= 2000
+        && request.resource.data.createdAt == request.time;
+
+      allow update: if false;
+      allow delete: if false;
+    }
+
+    // ── Conversations ─────────────────────────────────────────────────────
+    // D2/D6: a conversation is anchored to a REAL relationship, not to whoever
+    // the caller types into participantIds. Before this, an attacker simply
+    // wrote [attacker, victim] and could DM any campus user — which defeated the
+    // whole "deals are brokered through participant-gated chat" mitigation.
+    //
+    // Allowed shapes (participantIds is exactly 2):
+    //   a) buyer → seller: caller is the buyer, the other party is the real
+    //      seller of an existing listing, and the conversation carries listingId.
+    //   b) seller → bidder: caller is the seller, and the conversation carries a
+    //      bidId that belongs to this listing and to the other participant.
+    match /conversations/{conversationId} {
+      function convListing() {
+        return get(/databases/$(database)/documents/listings/$(request.resource.data.listingId)).data;
+      }
+
+      function convBid() {
+        return get(/databases/$(database)/documents/bids/$(request.resource.data.bidId)).data;
+      }
+
+      allow read: if isEduIn()
+        && request.auth.uid in resource.data.participantIds;
+
+      allow create: if isEduIn()
+        // D6: exactly two parties — no 200-inbox broadcast.
+        && request.resource.data.participantIds.size() == 2
+        && request.auth.uid in request.resource.data.participantIds
+        && request.resource.data.listingId is string
+        && exists(/databases/$(database)/documents/listings/$(request.resource.data.listingId))
+        // The real seller must be one of the two parties.
+        && convListing().sellerId in request.resource.data.participantIds
+        && (
+             // (a) buyer opening a chat with the seller (same-hostel verified when both carry a hostel)
+             (convListing().sellerId != request.auth.uid
+                && convListing().status in ['active', 'paused', 'sold', 'rented']
+                && (
+                     !exists(/databases/$(database)/documents/users/$(request.auth.uid))
+                     || convListing().get('hostel', '') == ''
+                     || get(/databases/$(database)/documents/users/$(request.auth.uid)).data.get('hostel', '') == ''
+                     || get(/databases/$(database)/documents/users/$(request.auth.uid)).data.get('hostel', '') == convListing().get('hostel', '')
+                   ))
+             // (b) seller opening a chat with a bidder on this listing
+             || (convListing().sellerId == request.auth.uid
+                 && request.resource.data.get('bidId', '') is string
+                 && request.resource.data.get('bidId', '') != ''
+                 && exists(/databases/$(database)/documents/bids/$(request.resource.data.bidId))
+                 && convBid().listingId == request.resource.data.listingId
+                 && convBid().bidderId in request.resource.data.participantIds)
+           );
+
+      // Fix 13: a participant may only refresh the message preview and
+      // the unread counts, never rewrite who the other party is. The
+      // names, avatars, participant list, bid anchor and listing title
+      // are frozen. Unread counts may only change in the two honest
+      // shapes: sending a message increments the OTHER party's count by
+      // exactly 1 (with a new lastMessage), or marking read zeroes the
+      // caller's own count. A forged inbox preview still needs a real
+      // message doc to back it, which the append-only message rule
+      // enforces; the preview text itself stays participant-writable.
+      function convUpdateOk() {
+        let d = request.resource.data;
+        let o = resource.data;
+        let changed = d.diff(o).affectedKeys();
+        let uc = d.get('unreadCount', {});
+        let ou = o.get('unreadCount', {});
+        let ucChanged = uc.diff(ou).affectedKeys();
+        let other = o.get('participantIds', [])[0] == request.auth.uid
+          ? o.get('participantIds', [])[1]
+          : o.get('participantIds', [])[0];
+        return changed.hasOnly(['lastMessage', 'lastMessageAt', 'unreadCount'])
+          && d.get('lastMessage', '') is string
+          && d.get('lastMessage', '').size() <= 4000
+          && (!changed.hasAny(['lastMessageAt']) || d.get('lastMessageAt', null) == request.time)
+          && (
+               !changed.hasAny(['unreadCount'])
+               || (changed.hasAny(['lastMessage']) && ucChanged.hasOnly([other]) && uc.get(other, 0) == ou.get(other, 0) + 1)
+               || (ucChanged.hasOnly([request.auth.uid]) && uc.get(request.auth.uid, 0) == 0)
+             );
+      }
+
+      allow update: if isEduIn()
+        && resource != null
+        && request.auth.uid in resource.data.participantIds
+        && request.resource.data.participantIds == resource.data.participantIds
+        // The anchor cannot be swapped after the fact.
+        && request.resource.data.get('listingId', '') == resource.data.get('listingId', '')
+        && convUpdateOk();
+
+      allow delete: if false;
+
+      // ── Messages subcollection ──────────────────────────────────────────
+      // Previously any authenticated user could read/post into ANY conversation.
+      // Now gated on parent participants via get(), and senderId must be the caller.
+      match /messages/{messageId} {
+        function isConversationParticipant() {
+          return isEduIn()
+            && request.auth.uid in
+               get(/databases/$(database)/documents/conversations/$(conversationId))
+                 .data.participantIds;
+        }
+
+        allow read: if isConversationParticipant();
+
+        allow create: if isConversationParticipant()
+          && request.resource.data.senderId == request.auth.uid
+          && request.resource.data.text is string
+          && request.resource.data.text.size() > 0
+          && request.resource.data.text.size() <= 4000;
+
+        allow update, delete: if false; // messages are append-only
+      }
+    }
+
+    // ── Bids ──────────────────────────────────────────────────────────────
+    // Spark-only: bids are placed by a CLIENT TRANSACTION (placeBid in
+    // src/lib/bids.ts) that writes the bid doc and updates the listing's bid
+    // bookkeeping atomically. The rules validate the bid against the live
+    // listing here, and the listing update is validated by bidUpdate().
+    // F2: a bid is readable only by its bidder and the listing's seller —
+    // never by every campus user. `sellerId` is denormalized into the bid doc
+    // so LIST queries can be identity-scoped (Firestore rules cannot
+    // perform per-document get() on /listings inside a list evaluation; the
+    // caller's query must pin the identity field it is authorized by).
+    match /bids/{bidId} {
+      function isBidParticipant() {
+        return isEduIn()
+          && resource != null
+          && (
+               resource.data.get('bidderId', '') == request.auth.uid
+               || resource.data.get('sellerId', '') == request.auth.uid
+             );
+      }
+
+      function bidListing() {
+        return get(/databases/$(database)/documents/listings/$(request.resource.data.listingId)).data;
+      }
+
+      // Fix 16: the old resource == null carve-out is removed. A get on a
+      // non-existent bid now denies exactly like a get on a bid the caller
+      // does not participate in, so document existence no longer leaks.
+      // Callers that probe for a missing doc (getSaleLink) treat a denial
+      // as "not found".
+      allow get, list: if isEduIn() && isBidParticipant();
+
+      allow create: if isEduIn()
+        && biddingEnabled()
+        && request.resource.data.bidderId == request.auth.uid
+        && request.resource.data.listingId is string
+        && request.resource.data.listingId.size() > 0
+        && exists(/databases/$(database)/documents/listings/$(request.resource.data.listingId))
+        // The bid is bound to the listing's REAL seller, and the caller is
+        // not that seller (no self-bidding / shilling).
+        && bidListing().get('sellerId', '') == request.resource.data.get('sellerId', '')
+        && bidListing().sellerId != request.auth.uid
+        // Only live auctions take bids.
+        && bidListing().get('isAuction', false) == true
+        && bidListing().status == 'active'
+        // The auction window is enforced against the server clock.
+        && bidListing().get('auctionStartTime', null) is timestamp
+        && bidListing().get('auctionEndTime', null) is timestamp
+        && request.time >= bidListing().get('auctionStartTime', null)
+        && request.time <= bidListing().get('auctionEndTime', null)
+        // The amount must beat the current highest and the starting bid.
+        // Fix 14: a bid is a whole number of rupees, capped at 1,00,00,000
+        // (Rs 10,00,00,000 is 100000000 in the rule; fractional or absurd
+        // bids are denied here, not just in the client).
+        && request.resource.data.amount is int
+        && request.resource.data.amount <= 100000000
+        && request.resource.data.amount > bidListing().get('currentBid', 0)
+        && request.resource.data.amount > bidListing().get('startingBid', 0)
+        // No contact details in bid docs (F2) and no backdating.
+        && !('bidderPhone' in request.resource.data)
+        && !('bidderEmail' in request.resource.data)
+        && request.resource.data.get('createdAt', null) == request.time
+        // Display fields, if present, are short strings.
+        && request.resource.data.get('bidderName', '') is string
+        && request.resource.data.get('bidderName', '').size() <= 120
+        && request.resource.data.get('listingTitle', '') is string
+        && request.resource.data.get('listingTitle', '').size() <= 120
+        && request.resource.data.get('note', '') is string
+        && request.resource.data.get('note', '').size() <= 200;
+
+      allow update, delete: if false; // bids are immutable
+    }
+
+    // ── Sale links (one-time, seller-confirmed) ───────────────────────────
+    // A seller generates a single-use link for a specific buyer; the buyer
+    // opens it (from WhatsApp) and the SELLER taps Confirm on /confirm/[token].
+    // The confirm transaction marks the link sold and records the sale on
+    // the listing (saleLinkId provenance). The link expires 2h after creation.
+    // There is no 'expired' status written by a server (Spark has none): a
+    // pending link past its expiresAt is treated as expired by the UI and
+    // rejected by the confirm transaction and by the listing sale rule.
+    match /saleLinks/{linkId} {
+      function linkListing() {
+        return get(/databases/$(database)/documents/listings/$(request.resource.data.listingId)).data;
+      }
+
+      function isLinkParticipant() {
+        return isEduIn()
+          && resource != null
+          && (
+               resource.data.get('sellerId', '') == request.auth.uid
+               || resource.data.get('buyerId', '') == request.auth.uid
+             );
+      }
+
+      // Fix 16: the resource == null carve-out is removed here too, for
+      // the same reason as /bids. A get on a non-existent link denies
+      // exactly like a get on a link the caller does not participate in.
+      allow get, list: if isEduIn() && isLinkParticipant();
+
+      allow create: if isEduIn()
+        && request.resource.data.listingId is string
+        && request.resource.data.listingId.size() > 0
+        // Only for a real, still-active listing, and the link is always
+        // bound to that listing's REAL seller.
+        && exists(/databases/$(database)/documents/listings/$(request.resource.data.listingId))
+        && linkListing().status == 'active'
+        && request.resource.data.sellerId == linkListing().get('sellerId', '')
+        // The amount is frozen on the link when the client sends it.
+        // Older clients that do not send an amount keep the pre-existing
+        // current-price behaviour (the confirm falls back to the listing
+        // price), so deploying these rules never breaks sale-link creation
+        // before the matching client build ships.
+        && request.resource.data.get('amount', linkListing().get('price', 0)) == linkListing().get('price', 0)
+        // Fix 4: same-hostel trade, same shape as /offers create.
+        && (
+             !exists(/databases/$(database)/documents/users/$(request.resource.data.buyerId))
+             || linkListing().get('hostel', '') == ''
+             || get(/databases/$(database)/documents/users/$(request.resource.data.buyerId)).data.get('hostel', '') == ''
+             || get(/databases/$(database)/documents/users/$(request.resource.data.buyerId)).data.get('hostel', '') == linkListing().get('hostel', '')
+           )
+        // The buyer is never the seller (no self-links, no fake self-sale).
+        && request.resource.data.buyerId != request.resource.data.sellerId
+        // Fix 5: ONLY the buyer may create a sale link, for themselves
+        // (the WhatsApp "Order" flow). A seller creating a link for any
+        // buyer could record a fake sale to them with no buyer consent
+        // and manufacture review eligibility, so the seller branch is gone.
+        && request.resource.data.buyerId == request.auth.uid
+        && request.resource.data.buyerId is string
+        && request.resource.data.buyerName is string
+        && request.resource.data.buyerName.size() > 0
+        && request.resource.data.buyerName.size() <= 120
+        && request.resource.data.status == 'pending'
+        && request.resource.data.get('usedAt', null) == null
+        && request.resource.data.createdAt == request.time
+        // Expires 1-2h after creation (the client uses 2h).
+        && request.resource.data.expiresAt is timestamp
+        && request.resource.data.expiresAt > request.time
+        && request.resource.data.expiresAt <= request.time + duration.value(2, 'h')
+        && request.resource.data.keys().hasOnly([
+             'listingId', 'sellerId', 'buyerId', 'buyerName',
+             'status', 'createdAt', 'expiresAt', 'usedAt', 'amount',
+           ]);
+
+      // Only the seller may flip a pending link to sold (the confirm
+      // transaction), and nothing else about the link may change.
+      allow update: if isEduIn()
+        && resource != null
+        && resource.data.sellerId == request.auth.uid
+        && resource.data.status == 'pending'
+        && request.resource.data.status == 'sold'
+        && request.resource.data.usedAt == request.time
+        && request.resource.data.listingId == resource.data.listingId
+        && request.resource.data.sellerId == resource.data.sellerId
+        && request.resource.data.buyerId == resource.data.buyerId
+        && request.resource.data.buyerName == resource.data.buyerName
+        && request.resource.data.get('amount', null) == resource.data.get('amount', null)
+        && request.resource.data.createdAt == resource.data.createdAt
+        && request.resource.data.expiresAt == resource.data.expiresAt;
+
+      allow delete: if false;
+    }
+
+    // ── Subscribers (campus-drop lead capture) ────────────────────────────
+    match /subscribers/{subscriberId} {
+      // Fix 20: the subscribed email must be the caller's own token email,
+      // so one campus user cannot subscribe any other campus address.
+      allow create: if isEduIn()
+        && request.resource.data.email is string
+        && request.resource.data.email.matches('.*@[^@]+\\.edu\\.in$')
+        && request.resource.data.email == request.auth.token.email;
+      allow read, update, delete: if false;
+    }
+
+    // ── Consent records ───────────────────────────────────────────────────
+    // One document per user, owned by that user. This is the evidence of
+    // Terms/Privacy acceptance. Uses isSignedIn (not isEduIn) so a first-time
+    // user can record consent before their email is verified.
+    // D4: the record is schema-locked to the exact fields the consent gate
+    // writes, with a server timestamp — so the subject can no longer forge
+    // or backdate their own evidence.
+    match /consents/{userId} {
+      function validAnalyticsFields() {
+        let d = request.resource.data;
+        return (!('analyticsConsent' in d) || d.analyticsConsent is bool)
+          && (
+               !('analyticsConsentAt' in d)
+               || d.analyticsConsentAt == null
+               || d.analyticsConsentAt == request.time
+             );
+      }
+
+      function validConsentCore() {
+        let d = request.resource.data;
+        return d.termsVersion is string
+          && d.termsVersion.size() > 0 && d.termsVersion.size() <= 40
+          && d.privacyVersion is string
+          && d.privacyVersion.size() > 0 && d.privacyVersion.size() <= 40
+          && d.acceptedAt == request.time
+          && d.method in ['password', 'google', 'existing-user']
+          && d.get('userAgent', '') is string
+          && d.get('userAgent', '').size() <= 240
+          && validAnalyticsFields();
+      }
+
+      function validConsentCreate() {
+        return request.resource.data.keys().hasOnly([
+                 'termsVersion', 'privacyVersion', 'acceptedAt', 'method',
+                 'userAgent', 'analyticsConsent', 'analyticsConsentAt'
+               ])
+          && validConsentCore();
+      }
+
+      function validConsentUpdate() {
+        let d = request.resource.data;
+        let o = resource.data;
+        let changed = d.diff(o).affectedKeys();
+        return (
+          (
+            changed.hasOnly([
+              'termsVersion', 'privacyVersion', 'acceptedAt', 'method',
+              'userAgent', 'analyticsConsent', 'analyticsConsentAt'
+            ])
+            && validConsentCore()
+          )
+          || (
+            changed.hasOnly(['analyticsConsent', 'analyticsConsentAt'])
+            && d.analyticsConsent is bool
+            && (d.analyticsConsentAt == null || d.analyticsConsentAt == request.time)
+          )
+          || (
+            changed.hasOnly([
+              'uid', 'termsVersion', 'privacyVersion', 'method',
+              'withdrawnAt', 'updatedAt'
+            ])
+            && d.get('uid', userId) == userId
+            && d.termsVersion is string
+            && d.termsVersion.size() > 0 && d.termsVersion.size() <= 40
+            && d.privacyVersion is string
+            && d.privacyVersion.size() > 0 && d.privacyVersion.size() <= 40
+            && d.method == 'withdrawal'
+            && d.withdrawnAt == request.time
+            && d.updatedAt == request.time
+          )
+        );
+      }
+
+      allow read: if isSignedIn() && request.auth.uid == userId;
+      allow create: if isSignedIn() && request.auth.uid == userId && validConsentCreate();
+      allow update: if isSignedIn() && request.auth.uid == userId && resource != null && validConsentUpdate();
+      allow delete: if false;
+    }
+
+    // ── Explicit catch-all deny ───────────────────────────────────────────
+    match /{document=**} {
+      allow read, write: if false;
+    }
+  }
+}

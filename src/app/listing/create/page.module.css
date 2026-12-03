@@ -1,0 +1,10 @@
+.page {
+    padding: calc(var(--navbar-height) + 24px) 0 var(--space-4xl);
+    min-height: 100vh;
+}
+
+@media (max-width: 768px) {
+    .page {
+        padding: 12px 0 calc(var(--mobile-tab-height) + 16px);
+    }
+}

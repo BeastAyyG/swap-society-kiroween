@@ -1,0 +1,68 @@
+rules_version = '2';
+
+// ── Swap Society Cloud Storage rules ─────────────────────────────────────────
+// Default-deny. The app only ever writes two kinds of object:
+//   users/{uid}/avatar_<ts>            — profile pictures (owner-only)
+//   listings/{listingId}/{i}_{name}    — listing photos (listing owner-only)
+// Everything else is denied, including direct browser writes to arbitrary paths.
+// Read is limited to signed-in Campus accounts; images are never world-readable
+// by path (getDownloadURL() tokens are the only public access path).
+service firebase.storage {
+  match /b/{bucket}/o {
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isEduIn() {
+      return isSignedIn()
+        && request.auth.token.email is string
+        && request.auth.token.email.matches('.*@[^@]+\\.edu\\.in$')
+        && request.auth.token.email_verified == true;
+    }
+
+    // Raster images only. SVG is deliberately excluded: an image/svg+xml object
+    // served from the storage origin can carry script.
+    function isAllowedImage() {
+      return request.resource.contentType.matches('image/(jpeg|png|webp|gif|avif)');
+    }
+
+    function withinSizeCap() {
+      return request.resource.size > 0 && request.resource.size < 5 * 1024 * 1024;
+    }
+
+    function listingOwner(listingId) {
+      return firestore.exists(/databases/(default)/documents/listings/$(listingId))
+        && firestore.get(/databases/(default)/documents/listings/$(listingId)).data.sellerId == request.auth.uid;
+    }
+
+    // Avatars — owner only.
+    match /users/{userId}/{fileName} {
+      allow read: if isEduIn();
+      allow create, update: if isEduIn()
+        && request.auth.uid == userId
+        && isAllowedImage()
+        && withinSizeCap();
+      allow delete: if isEduIn() && request.auth.uid == userId;
+    }
+
+    // Listing photos. Photos are uploaded BEFORE the listing document is
+    // created, so a write is allowed while the doc does not yet exist; once it
+    // exists, only its owner may add or replace objects under that id.
+    match /listings/{listingId}/{fileName} {
+      allow read: if isEduIn();
+      allow create, update: if isEduIn()
+        && isAllowedImage()
+        && withinSizeCap()
+        && (
+             !firestore.exists(/databases/(default)/documents/listings/$(listingId))
+             || listingOwner(listingId)
+           );
+      allow delete: if isEduIn() && listingOwner(listingId);
+    }
+
+    // Catch-all: deny anything not explicitly allowed above.
+    match /{allPaths=**} {
+      allow read, write: if false;
+    }
+  }
+}

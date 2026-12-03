@@ -1,0 +1,324 @@
+.section {
+    display: flex;
+    flex-direction: column;
+    margin-top: 16px;
+}
+
+.toolbar {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    margin-bottom: 12px;
+}
+
+.hostelBar {
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+    background: var(--bg-surface);
+    border: 1px solid var(--border-subtle);
+    border-radius: 14px;
+    padding: 0 12px;
+    height: 48px;
+    font-size: 0.8125rem;
+    font-weight: 600;
+    color: var(--text-secondary);
+    white-space: nowrap;
+}
+
+.hostelSelect {
+    background: transparent;
+    border: none;
+    color: var(--text-primary);
+    font-size: 0.8125rem;
+    font-weight: 700;
+    cursor: pointer;
+    outline: none;
+}
+
+.hostelClearBtn {
+    background: transparent;
+    border: none;
+    color: var(--text-muted);
+    cursor: pointer;
+    font-size: 0.75rem;
+    padding: 2px 4px;
+    border-radius: 4px;
+}
+
+.hostelClearBtn:hover {
+    color: var(--text-primary);
+}
+
+.hostelSelectPrompt {
+    background: var(--bg-surface);
+    border: 1px solid var(--border-subtle);
+    border-radius: 20px;
+    padding: 40px 24px;
+    text-align: center;
+    margin: 20px 0;
+}
+
+.hostelPromptIcon {
+    color: #03aa82;
+    margin: 0 auto 14px;
+}
+
+.hostelPromptTitle {
+    font-size: 1.25rem;
+    font-weight: 800;
+    color: var(--text-primary);
+    margin-bottom: 8px;
+}
+
+.hostelPromptDesc {
+    font-size: 0.875rem;
+    color: var(--text-secondary);
+    max-width: 480px;
+    margin: 0 auto 24px;
+    line-height: 1.5;
+}
+
+.hostelGrid {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px;
+    justify-content: center;
+    max-width: 600px;
+    margin: 0 auto;
+}
+
+.hostelChip {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    padding: 8px 14px;
+    border-radius: 9999px;
+    background: var(--bg-page);
+    border: 1px solid var(--border-subtle);
+    color: var(--text-primary);
+    font-size: 0.8125rem;
+    font-weight: 600;
+    cursor: pointer;
+    transition: all 0.15s ease;
+}
+
+.hostelChip:hover {
+    border-color: var(--text-primary);
+    background: var(--bg-pill);
+    transform: translateY(-1px);
+}
+
+.searchBar {
+    position: relative;
+    display: flex;
+    align-items: center;
+    flex: 1;
+    min-width: 0;
+}
+
+.searchIcon {
+    position: absolute;
+    left: 14px;
+    color: var(--text-muted);
+    pointer-events: none;
+}
+
+.searchInput {
+    width: 100%;
+    height: 48px;
+    padding: 0 40px 0 42px;
+    border-radius: 14px;
+    background: var(--bg-surface);
+    border: 1px solid var(--border-subtle);
+    color: var(--text-primary);
+    font-size: 0.9375rem;
+    font-weight: 500;
+    outline: none;
+    transition: border-color var(--transition-fast), box-shadow var(--transition-fast);
+}
+
+.searchInput::placeholder {
+    color: var(--text-muted);
+}
+
+.searchInput:focus {
+    border-color: var(--accent-secondary);
+    box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent-secondary) 18%, transparent);
+}
+
+.clearBtn {
+    position: absolute;
+    right: 10px;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    width: 28px;
+    height: 28px;
+    border-radius: 50%;
+    background: var(--bg-pill);
+    color: var(--text-secondary);
+}
+
+.dealToggle {
+    flex-shrink: 0;
+    width: 220px;
+}
+
+.categoryStrip {
+    display: flex;
+    gap: 8px;
+    overflow-x: auto;
+    scrollbar-width: none;
+    -webkit-overflow-scrolling: touch;
+    margin: 0 -14px 18px;
+    padding: 0 14px 6px;
+}
+
+.categoryStrip::-webkit-scrollbar {
+    display: none;
+}
+
+.catChip {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    flex-shrink: 0;
+    height: 36px;
+    padding: 0 14px;
+    border-radius: var(--radius-pill);
+    background: var(--bg-surface);
+    border: 1px solid var(--border-subtle);
+    color: var(--text-secondary);
+    font-size: 0.8125rem;
+    font-weight: 600;
+    white-space: nowrap;
+    transition: background-color var(--transition-fast), color var(--transition-fast), border-color var(--transition-fast);
+}
+
+.catChip:hover {
+    border-color: var(--border-input);
+    color: var(--text-primary);
+}
+
+.catChipActive,
+.catChipActive:hover {
+    background: var(--text-primary);
+    border-color: var(--text-primary);
+    color: var(--bg-surface);
+}
+
+.formWrap {
+    overflow: hidden;
+    margin-bottom: 20px;
+}
+
+.grid {
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: 20px;
+}
+
+.emptyState {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 6px;
+    padding: 56px 20px;
+    border-radius: var(--radius-lg);
+    background: var(--bg-surface);
+    border: 1px solid var(--border-subtle);
+    text-align: center;
+}
+
+.emptyIcon {
+    color: var(--text-muted);
+    margin-bottom: 8px;
+}
+
+.emptyTitle {
+    font-size: 1.0625rem;
+    font-weight: 800;
+    color: var(--text-primary);
+}
+
+.emptyHint {
+    font-size: 0.875rem;
+    color: var(--text-muted);
+}
+
+.emptyActions {
+    display: flex;
+    flex-wrap: wrap;
+    justify-content: center;
+    gap: 10px;
+    margin-top: 12px;
+}
+
+.ghostBtn,
+.sellBtn {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 6px;
+    height: 40px;
+    padding: 0 16px;
+    border-radius: var(--radius-pill);
+    font-size: 0.875rem;
+    font-weight: 700;
+    white-space: nowrap;
+}
+
+.ghostBtn {
+    border: 1px solid var(--border-input);
+    color: var(--text-primary);
+}
+
+.sellBtn {
+    background: var(--btn-primary-bg);
+    color: var(--btn-primary-text);
+}
+
+.sellBtn:hover {
+    background: var(--btn-primary-hover);
+}
+
+@media (max-width: 960px) {
+    .grid {
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+        gap: 14px;
+    }
+}
+
+@media (max-width: 768px) {
+    .toolbar {
+        flex-direction: column;
+        align-items: stretch;
+        gap: 10px;
+    }
+
+    .hostelBar {
+        height: 34px;
+        width: fit-content;
+        max-width: 100%;
+        align-self: flex-start;
+        border-radius: 999px;
+        background: var(--bg-pill);
+        padding: 0 12px;
+        font-size: 0.78rem;
+        font-weight: 700;
+        color: var(--text-primary);
+    }
+
+    .dealToggle {
+        width: 100%;
+    }
+
+    .emptyState {
+        padding: 32px 18px;
+    }
+
+    .grid {
+        gap: 10px;
+    }
+}

@@ -1,0 +1,115 @@
+.sticker {
+  display: inline-block;
+  position: relative;
+  filter: drop-shadow(0 5px 10px rgba(0, 0, 0, 0.14));
+  transition: transform 0.25s cubic-bezier(0.34, 1.56, 0.64, 1);
+  user-select: none;
+  cursor: grab;
+}
+
+.sticker:hover {
+  transform: scale(1.06);
+  filter: drop-shadow(0 8px 16px rgba(0, 0, 0, 0.2));
+}
+
+.sticker:active {
+  cursor: grabbing;
+  transform: scale(0.96);
+}
+
+.stickerImg,
+.stickerSvg {
+  width: 100%;
+  height: auto;
+  display: block;
+  pointer-events: none;
+}
+
+/* Animated bounce for the arrow */
+.orangeArrow {
+  animation: bounceArrow 2s infinite ease-in-out;
+}
+
+.orangeArrow:hover {
+  animation-play-state: paused;
+}
+
+@keyframes bounceArrow {
+  0%, 100% {
+    transform: translateY(0);
+  }
+  50% {
+    transform: translateY(12px);
+  }
+}
+
+/* Starburst rotating stamp */
+.starburstBadge {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  filter: drop-shadow(0 6px 16px rgba(0, 0, 0, 0.2));
+  animation: spinSlow 30s linear infinite;
+  transition: transform 0.3s ease;
+}
+
+.starburstBadge:hover {
+  animation-play-state: paused;
+  transform: scale(1.12);
+}
+
+@keyframes spinSlow {
+  from {
+    transform: rotate(0deg);
+  }
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+/* Pixel Cat GIF */
+.pixelCat {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+
+/* Pigeon Mascot GIF */
+.pigeonMascot {
+  display: inline-block;
+  filter: drop-shadow(0 10px 24px rgba(0, 0, 0, 0.2));
+  animation: bobPigeon 3s infinite ease-in-out;
+}
+
+@keyframes bobPigeon {
+  0%, 100% {
+    transform: translateY(0);
+  }
+  50% {
+    transform: translateY(-8px);
+  }
+}
+
+.mascotCrew {
+  display: flex;
+  justify-content: center;
+  align-items: center;
+  width: 100%;
+  max-width: 440px;
+}
+
+.submitMascot {
+  display: flex;
+  justify-content: center;
+  margin-top: 16px;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .sticker,
+  .starburstBadge,
+  .pigeonMascot,
+  .orangeArrow {
+    animation: none;
+    transition: none;
+  }
+}
