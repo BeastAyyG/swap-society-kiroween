@@ -1,0 +1,46 @@
+{
+  "name": "swap-society-ops",
+  "version": "0.1.0",
+  "displayName": "SwapSociety Ops",
+  "description": "A Kiro Crew operations app for auditing SwapSociety student access, hostel scoping, listing safety, sale-link integrity and launch readiness.",
+  "author": "Agastya Pandey",
+  "iconPath": "assets/icon.png",
+  "agents": [
+    "agents/swap-ops-auditor.json"
+  ],
+  "skills": [
+    "skills/marketplace-trust-audit"
+  ],
+  "tags": [
+    "marketplace",
+    "audit",
+    "student",
+    "operations",
+    "kiroween"
+  ],
+  "ui": {
+    "entry": "dist/index.mjs",
+    "pages": [
+      {
+        "route": "/apps/swap-society-ops",
+        "label": "SwapSociety Ops",
+        "icon": "Package"
+      }
+    ]
+  },
+  "crons": [
+    {
+      "name": "swap-society-weekly-readiness",
+      "cron_expr": "0 9 * * 1",
+      "message": "Run the SwapSociety weekly readiness audit. Check student gate, hostel scope, listing safety, sale-link integrity, WhatsApp privacy and live deployment status. Separate verified facts, risks and unknowns. Do not invent metrics or status.",
+      "agent": "swap-ops-auditor"
+    }
+  ],
+  "permissions": {
+    "cron": true
+  },
+  "setup": {
+    "onInstall": "cd ui && npm install --legacy-peer-deps && npm run build",
+    "onUpdate": "cd ui && npm install --legacy-peer-deps && npm run build"
+  }
+}
